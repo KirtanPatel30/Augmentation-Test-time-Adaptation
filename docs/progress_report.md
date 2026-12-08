@@ -4,7 +4,7 @@
 **Course:** CMPE 252, San José State University, Fall 2026
 **Member 1:** Kirtan Patel (training the models)
 **Member 2:** Yash Patel (testing the models with BN-adapt and Tent on CIFAR-10-C)
-**Date:** November 5, 2026
+**Date:** December 8, 2026 (final)
 
 ---
 
@@ -17,7 +17,7 @@ The work has two stages:
 - **Stage 1 (me):** train the same image model in 4 different ways and save the trained models.
 - **Stage 2 (Yash):** take those saved models and test them on damaged pictures (CIFAR-10-C), with and without test-time adjusting.
 
-This report covers Stage 1. Stage 2 is in [stage2_report.md](stage2_report.md).
+This report covers Stage 1. Stage 2 is in [stage2_report.md](stage2_report.md), and the full final report is in [final_report.md](final_report.md).
 
 ---
 
@@ -35,10 +35,13 @@ This report covers Stage 1. Stage 2 is in [stage2_report.md](stage2_report.md).
 | Train CutMix, 1 seed | Done |
 | Record how much compute each run cost | Done |
 | Weeks 5–6: help with hard test conditions, confidence intervals and condition maps | Done in Stage 2 (Yash's runs and `analyze.py`) |
+| Seed means and severity curves for the report | Done (`scripts/seed_summary.py`) |
+| Final report: Introduction, Related Work, Stage 1 method and results | Done |
+| README and this report updated for the end | Done |
 
 ### Where we are in the 8-week plan
 
-Stage 1 is **on time**. The plan says all models should be ready at the end of week 4, and they are.
+All 8 weeks are done. Stage 1 was **on time**: the plan said all models should be ready at end of week 4, and they was.
 
 | Week | Member 1 task (from the proposal) | Status |
 |---|---|---|
@@ -48,8 +51,8 @@ Stage 1 is **on time**. The plan says all models should be ready at the end of w
 | 4 (Nov 2) | Finish CutMix, record the cost of each run | Done (all models ready) |
 | 5 (Nov 9) | Help with the difficult-stream runs | Done early (Yash ran them on all 6 models) |
 | 6 (Nov 16) | Bootstrap intervals and condition maps | Done early (`analyze.py`) |
-| 7 (Nov 23) | Together: figures and report draft | Next |
-| 8 (Nov 30) | Together: code clean-up, README, final report, slides | To do |
+| 7 (Nov 23) | Together: figures and report draft | Done (full draft on `main` Nov 11) |
+| 8 (Nov 30) | Together: code clean-up, README, final report, slides | Done (README and final report on `main`, all 19 tests pass) |
 
 ---
 
@@ -80,7 +83,7 @@ Stage 1 is **on time**. The plan says all models should be ready at the end of w
 
 ---
 
-## 5. Results so far
+## 5. Results
 
 **Clean accuracy** = how often the model is right on the normal CIFAR-10 test pictures (10,000 pictures).
 
@@ -93,12 +96,12 @@ Stage 1 is **on time**. The plan says all models should be ready at the end of w
 | AugMix without JSD, seed 1 | 95.31% | 1.13 | Kaggle T4 |
 | CutMix, seed 1 | 96.18% | 0.52 | Kaggle T4 |
 
-**What this shows so far:**
+**What this shows:**
 
 - All models are about **95–96% accurate** on clean pictures, which is normal for ResNet-18 on CIFAR-10.
 - CutMix is the best on clean pictures (96.18%).
 - Seeds of the same method are very close (within about 0.1%), so the results are stable.
-- AugMix is slightly better on clean pictures than Standard here. The real question, how they behave on damaged pictures with Tent and BN-adapt, is answered in Stage 2.
+- AugMix is a little better on clean pictures than Standard here. How they do on damaged pictures with Tent and BN-adapt is below.
 
 Every AugMix model was re-checked on the laptop after downloading, and it gave the exact same accuracy.
 
@@ -134,18 +137,36 @@ AugMix is slow because the edits are done on the CPU, not the GPU. Kaggle gives 
 
 ---
 
-## 8. What is left
+## 8. Results on damaged pictures (from Stage 2)
 
-All 6 Stage 1 models are trained and re-checked on the laptop. Each one gives the same accuracy as in training.
+Mean error over the 75 CIFAR-10-C conditions (episodic test, batch 200). Standard and AugMix + JSD are mean of 2 seeds.
 
-Yash has all 6 `final.pt` files and has tested every model. Stage 1 and Stage 2 are both merged into `main`.
+| Model | No adaptation | BN-adapt | Tent |
+|---|---|---|---|
+| Standard | 25.88% | 15.85% | 13.43% |
+| CutMix | 28.50% | 15.33% | 12.22% |
+| AugMix without JSD | 13.19% | 11.95% | 10.19% |
+| AugMix + JSD | 11.01% | 10.45% | 9.01% |
 
-1. Weeks 7–8: write the Stage 1 part of the final report (methods, training settings, cost and problems).
-2. Weeks 7–8: figures, final report, code clean-up and slides together.
+- **RQ1 / H1:** AugMix + JSD is the best on damaged pictures, so H1 is supported. CutMix is best on clean pictures but 2.61 points worse than Standard on damaged ones.
+- **RQ2 / H2:** taking out JSD adds 2.18 points of error, close to the 2 points we guessed. So H2 is supported, but AugMix without JSD only have 1 seed.
+- **H5:** partly supported. Glass blur and noise stay hard, but JPEG also become one of the 5 hardest after adapting.
+
+The rest of the questions (RQ3 to RQ5 and E6) are in the final report.
 
 ---
 
-## 9. How to use the trained models (for Yash)
+## 9. What is done at the end
+
+All 6 Stage 1 models are trained and re-checked on the laptop, and each one give the same accuracy as in training. Yash tested every model, and Stage 1 and Stage 2 are both merged in `main`.
+
+1. The final report is in [final_report.md](final_report.md). I wrote the Introduction, Related Work and the Stage 1 parts, Yash wrote the Stage 2 parts, and we did the Discussion and Conclusion together.
+2. The README explains the project, the main results and how to run everything again.
+3. The old draft files for the report are removed, since everything is now in the final report.
+
+---
+
+## 10. How to use the trained models (for Yash)
 
 Each finished run has a folder `cmpe252/runs/<method>_seed<N>/` on Drive with:
 
