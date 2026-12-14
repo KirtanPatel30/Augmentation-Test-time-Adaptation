@@ -1,0 +1,835 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[table]{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+\graphicspath{{figures/}}
+\setlength{\parskip}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\newcommand{\repo}{\url{https://github.com/KirtanPatel30/Augmentation-Test-time-Adaptation}}
+
+\title{\textbf{Does Augmentation Make Test-Time Adaptation Safer?}\\[4pt]
+\large A Study of Training-Time and Test-Time Defenses on CIFAR-10-C\\[6pt]
+\normalsize Final Project Report --- CMPE 252: Artificial Intelligence}
+\author{Kirtan Patel (SJSU ID: 020759297) \quad \texttt{kirtan.n.patel@sjsu.edu}\\
+Yash Patel (SJSU ID: 020759323) \quad \texttt{yash.s.patel@sjsu.edu}\\[4pt]
+Department of Computer Engineering, San Jos\'e State University\\[4pt]
+\small Code: \repo}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Image models work well on clean pictures. When the pictures are noisy, blurry, foggy or compressed, the models make more mistakes. There are two ways to help with this. One way is a training-time defense. This changes the training pictures, for example by using data augmentation. Another way is a test-time defense. This changes the model while it is being used, using unlabeled test pictures. An example of this is Tent. Test-time adaptation can also go wrong. Make the model worse. Past studies mostly checked this on normally trained models. In this project, we ask: if a model was trained with augmentation, is test-time adaptation safer on it?
+
+We train a ResNet-18 on CIFAR-10 in four ways (Standard, CutMix, AugMix without JSD and AugMix with JSD). This gives us six models. Then we test every model on CIFAR-10-C with no adaptation, BN-adapt and Tent. We test in three settings: the episodic test, a continual stream and small batches. We measure error, harm rate, collapse and calibration.
+
+AugMix with JSD has the lowest error: 11.01\% with no adaptation and 9.01\% with Tent. This compares to 25.88\% and 13.43\% for Standard. Adaptation hurts AugMix models more often. BN-adapt makes 49--63\% of the 75 conditions worse for AugMix models. For Standard and CutMix, only 19--25\% of the conditions get worse. In the stream, Tent fails badly on Standard and CutMix --- up to 16.2 points worse on one condition. Tent stays stable on AugMix with JSD. Resetting Tent every 100 batches fixes this drift.
+
+So our answer is: augmentation stops the big failures of adaptation, but not the small ones. All data is open source and all code is public at \repo.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+Deep convolutional neural networks (CNNs), like ResNets~\cite{resnet}, get more than 95\% accuracy on CIFAR-10~\cite{cifar10}. But this is only true when the test pictures look like the training pictures. In real life this is often not true. A car camera see rain and fog. A scanner adds noise. A picture on the web is compressed. A person can still tell what is in these pictures, but a CNN can make many more mistakes~\cite{cifar10c}. In our own project, a normally trained ResNet-18 get about 95\% right on clean CIFAR-10 pictures, but only about 74\% on damaged ones.
+
+Hendrycks and Dietterich~\cite{cifar10c} made this problem easy to measure with CIFAR-10-C. CIFAR-10-C take the CIFAR-10 test pictures and adds 15 kinds of damage at 5 strength levels. The benchmark has one important rule: a model must not train on these same kinds of damage. RobustBench~\cite{robustbench} uses CIFAR-10-C as one of its main leaderboards.
+
+Research gives two types of defense:
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{Training-time defenses} change the training data. Examples are CutMix~\cite{cutmix} and AugMix~\cite{augmix}.
+  \item \textbf{Test-time defenses} change the model after it is deployed, using only unlabeled test pictures. Examples are BN-adapt~\cite{bnadapt} and Tent~\cite{tent}.
+\end{enumerate}
+
+The simple question ``does test-time adaptation still help a model trained with augmentation?'' already has an answer. Schneider et al.~\cite{bnadapt} used BN-adapt on AugMix models and the error went down, but the gain was smaller for stronger models. TTAB~\cite{ttab} found the same on CIFAR-10. So in our project this part is a \emph{replication} on ResNet-18, not our main contribution.
+
+The open question is about \textbf{safety}. Test-time adaptation can make a model worse. When it never reset, continual adaptation can collapse~\cite{cotta,rdumb}. Small batches can also make it fail~\cite{sar,ttab}. A recent study~\cite{guha} found that BN-adapt and Tent are worse than no adaptation in some of the 75 CIFAR-10-C conditions. But these failure studies use only a \emph{standard-trained} model. We did not find any study that test augmentation-trained models in these hard settings.
+
+\paragraph{Our question.} If a model is trained with augmentation, is test-time adaptation safer on it?
+
+\paragraph{Our contributions.}
+\begin{itemize}[itemsep=2pt]
+  \item A fair comparison of 4 training methods on one ResNet-18, with one training recipe and one evaluation code.
+  \item A replication on ResNet-18 of ``adaptation helps augmented models less''. We measure how much Tent adds on top of BN-adapt for each model.
+  \item \textbf{Main contribution:} a test of whether augmentation-trained models make adaptation safer in two hard test streams (continual and small batch). We measure harm rate and collapse.
+  \item A map of where adaptation helps or harms each model, and how adaptation change calibration.
+  \item An extra test (E6) that shows a simple periodic reset fixes the drift of continual Tent.
+  \item One public code base for all of this: \repo.
+\end{itemize}
+
+\paragraph{Main finding.} The answer depends on what ``safer'' mean. AugMix with JSD gives the lowest error and avoid big failures. But adaptation hurts AugMix models \emph{more often}, by small amounts. Augmentation turns a few big failures into many small ones.
+
+%=====================================================================
+\section{Problem Statement}
+%=====================================================================
+
+\paragraph{Setting.} We have a labeled training set $D_{\text{train}} = \{(x_i, y_i)\}_{i=1}^{N}$ of clean $32\times32$ color pictures, with labels $y_i \in \{1,\dots,10\}$. A classifier $f_\theta$ gives a probability for each class, and the predicted label is $\hat{y} = \arg\max_k f_\theta(x)_k$.
+
+\paragraph{Corruption shift.} Let $C=\{c_1,\dots,c_{15}\}$ be the 15 kinds of damage (corruptions) and $s\in\{1,\dots,5\}$ the strength (severity). A damaged test picture is $\tilde{x} = c(x,s)$. The label do not change: a blurry cat is still a cat. We call each pair $(c,s)$ a \emph{condition}, so there is $15\times5 = 75$ conditions.
+
+\paragraph{Rules.}
+\begin{itemize}[itemsep=2pt]
+  \item The model must not train on the 15 test corruptions~\cite{cifar10c}.
+  \item A training augmentation must not use an edit that is the same as a test corruption. So AugMix here never use brightness, contrast, color or sharpness.
+  \item A test-time method can use the unlabeled test pictures, but never the test labels.
+  \item We choose the Tent settings on 4 \emph{extra} CIFAR-10-C corruptions, never on the 15 test ones.
+\end{itemize}
+
+\paragraph{Goal.} We want a low average corruption error
+\begin{equation}
+E_{\text{corr}}(f) = \frac{1}{15\cdot 5}\sum_{c\in C}\sum_{s=1}^{5} \text{Error}\big(f \text{ on condition } (c,s)\big),
+\end{equation}
+while the clean error stay close to a standard model. We also want adaptation that does not make conditions worse, and that does not collapse in a hard test stream.
+
+\paragraph{Research questions.}
+\begin{description}[itemsep=2pt,leftmargin=1.2cm,labelwidth=1cm]
+  \item[RQ1] With the same model and training budget, which training method gives the lowest error on CIFAR-10-C?
+  \item[RQ2] How much of the AugMix gain comes from its consistency (JSD) loss?
+  \item[RQ3] (Replication.) How much does Tent add after BN-adapt, for each trained model?
+  \item[RQ4] (Main.) In the continual and small-batch streams, do augmentation-trained models reduce the harm and collapse caused by adaptation?
+  \item[RQ5] In which conditions does adaptation cause harm, and how does it change calibration?
+\end{description}
+
+\paragraph{Hypotheses.}
+\begin{description}[itemsep=2pt,leftmargin=1.2cm,labelwidth=1cm]
+  \item[H1] AugMix with JSD gives the lowest corruption error.
+  \item[H2] Without the JSD loss, AugMix loses about 2 points of corruption accuracy~\cite{augmix}.
+  \item[H3] Most of the adaptation gain comes from BN-adapt, and Tent adds about 2 points more~\cite{tentcode}. The total gain is smaller for AugMix models~\cite{ttab}.
+  \item[H4] (Main.) In the hard streams, adaptation causes less harm and less collapse on AugMix models than on the Standard model.
+  \item[H5] Noise and glass blur stay the hardest after every defense, while contrast and fog become much easier after BN-adapt~\cite{tentcode}.
+\end{description}
+
+%=====================================================================
+\section{Related Work}
+%=====================================================================
+
+\subsection{Benchmarks and why models fail}
+Hendrycks and Dietterich~\cite{cifar10c} made CIFAR-10-C and ImageNet-C. They showed that higher clean accuracy give only a small gain in robustness. RobustBench~\cite{robustbench} gives standard leaderboards and pretrained models. Yin et al.~\cite{yin} showed that augmentations that help on noise can hurt on fog and contrast. Mintun et al.~\cite{mintun} showed that an augmentation helps most on damage that look like it. So a fair study must not use augmentations that copy the test damage.
+
+\subsection{Training-time defenses}
+Mixup~\cite{mixup} blends two pictures and their labels. CutMix~\cite{cutmix} paste a box from one picture onto another and mixes the labels by the box area. These methods mostly improve clean accuracy, and their effect on corruptions is mixed. AutoAugment~\cite{autoaugment} learns a policy of picture edits, but its CIFAR-10 policy has brightness and contrast, which are also CIFAR-10-C corruptions, so we do not use it. AugMix~\cite{augmix} mixes several chains of simple edits and adds a Jensen--Shannon (JSD) consistency loss. It lowered the CIFAR-10-C error by a lot.
+
+\subsection{Test-time defenses}
+Batch normalization (BN)~\cite{batchnorm} keeps a mean and variance of the training data inside each BN layer. BN-adapt~\cite{bnadapt} replace these stored statistics with the statistics of the test batch. Tent~\cite{tent} also updates the BN scale and shift to lower the prediction entropy. CoTTA~\cite{cotta} studies adaptation over a long stream that keep changing. SAR~\cite{sar} studies small batches and mixed shifts. RDumb~\cite{rdumb} shows that resetting the model regularly is a strong baseline for long streams. Lowering entropy can also make a model over-confident, so we also measure calibration~\cite{guo}.
+
+\subsection{Closest work and the gap}
+Three studies are close to our project. Schneider et al.~\cite{bnadapt} used BN-adapt on AugMix models, and the gain was smaller for stronger models. TTAB~\cite{ttab} trained CIFAR-10 models with MixUp, AugMix and PixMix, and found that adaptation gives them only a small extra gain. Guha Majumdar and Saha~\cite{guha} measured, for each of the 75 CIFAR-10-C conditions, if BN-adapt, Tent and EATA help or harm, but only on a standard-trained model. None of these studies test if augmentation-trained models make adaptation \emph{safer} in continual or small-batch streams. Our project fills this gap.
+
+%=====================================================================
+\section{Proposed Solution}
+%=====================================================================
+
+Our solution is a two-stage pipeline (Figure~\ref{fig:block}). \textbf{Stage 1} trains a ResNet-18 on clean CIFAR-10 with one of four training methods. \textbf{Stage 2} uses no adaptation, BN-adapt or Tent on each model, and tests every combination with three test protocols. The test code saves every prediction, so all the metrics are computed later on a CPU.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=3pt, align=center, minimum height=1.25cm, text width=2.9cm, fill=white, line width=0.6pt},
+  data/.style={box, fill=blue!8},
+  s1/.style={box, fill=orange!15},
+  s2/.style={box, fill=teal!12},
+  out/.style={box, fill=gray!15},
+  arr/.style={-{Stealth[length=2.6mm]}, line width=0.8pt},
+  node distance=0.55cm and 0.6cm
+]
+% Stage 1 row
+\node[data] (train) {\textbf{CIFAR-10}\\50k train pictures\\(open source)};
+\node[s1, right=of train] (aug) {\textbf{Training method}\\Standard / CutMix /\\AugMix / AugMix+JSD};
+\node[s1, right=of aug] (fit) {\textbf{Train ResNet-18}\\100 epochs, SGD\\Colab / Kaggle T4};
+\node[s1, right=of fit] (models) {\textbf{6 trained models}\\(\texttt{final.pt})\\clean acc. 95--96\%};
+
+% Stage 2 row
+\node[data, below=1.6cm of train] (test) {\textbf{CIFAR-10-C}\\15 corruptions $\times$\\5 severities};
+\node[s2, right=of test] (proto) {\textbf{Test protocol}\\Episodic / Continual /\\Small batch (16)};
+\node[s2, right=of proto] (adapt) {\textbf{Adaptation}\\None / BN-adapt /\\Tent (+ reset, E6)};
+\node[s2, right=of adapt] (preds) {\textbf{Saved predictions}\\every picture,\\every run};
+
+% Output row
+\node[out, below=1.6cm of preds, text width=3.6cm] (metrics) {\textbf{Analysis (CPU)}\\Error, harm rate,\\collapse score, ECE};
+\node[out, left=1.0cm of metrics, text width=3.6cm] (answer) {\textbf{Answer}\\RQ1--RQ5, maps,\\tables, report};
+
+\draw[arr] (train) -- (aug);
+\draw[arr] (aug) -- (fit);
+\draw[arr] (fit) -- (models);
+\draw[arr] (test) -- (proto);
+\draw[arr] (proto) -- (adapt);
+\draw[arr] (adapt) -- (preds);
+\draw[arr] (models.south) -- ++(0,-0.55) -| (adapt.north);
+\draw[arr] (preds) -- (metrics);
+\draw[arr] (metrics) -- (answer);
+
+\begin{scope}[on background layer]
+\node[draw=orange!70!black, dashed, rounded corners=6pt, fit=(train)(models), inner sep=8pt, label={[orange!50!black,font=\small\bfseries]above:Stage 1: Training (Kirtan Patel)}] {};
+\node[draw=teal!70!black, dashed, rounded corners=6pt, fit=(test)(preds), inner sep=8pt, label={[teal!50!black,font=\small\bfseries,anchor=north west]south west:Stage 2: Adaptation and testing (Yash Patel)}] {};
+\end{scope}
+\end{tikzpicture}
+\caption{Block diagram of our pipeline. Stage 1 trains one model for each training method and seed. Stage 2 runs each model with each adaptation method under each test protocol, and save every prediction. The analysis then compute all the metrics on a CPU, with no GPU needed.}
+\label{fig:block}
+\end{figure}
+
+\subsection{Model}
+We use ResNet-18~\cite{resnet} in the version for $32\times32$ pictures (a $3\times3$ first layer and no max-pooling at the start). It have about 11 million parameters and a BN layer after each convolution. BN-adapt and Tent both need these BN layers. The model takes pictures with values from 0 to 1 and normalizes them inside, so Stage 2 can use the Stage 1 models directly. ResNet-18 trains fast on one free GPU, so the full plan fits our budget.
+
+\subsection{Stage 1: training-time augmentation}
+All models use the cross-entropy loss, random crop (4-pixel padding) and horizontal flip. We compare four methods:
+
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{Standard (baseline):} random crop and flip only.
+  \item \textbf{CutMix}~\cite{cutmix}: replace a random box of picture $x_i$ with the same box of picture $x_j$. If the box cover a part $(1-\lambda)$ of the picture, the label become $\lambda y_i + (1-\lambda) y_j$. We use $\alpha=1.0$.
+  \item \textbf{AugMix without JSD}~\cite{augmix}: for each picture, make $k=3$ chains, each with 1--3 random edits at severity 3. Mix the chains with random weights $w\sim\text{Dirichlet}(1,1,1)$, then blend the result with the original picture using $m\sim\text{Beta}(1,1)$:
+  \begin{equation}
+  x_{\text{augmix}} = (1-m)\,x + m\sum_{i=1}^{k} w_i \cdot \text{chain}_i(x).
+  \end{equation}
+  \item \textbf{AugMix with JSD:} the same augmentation, plus the JSD consistency loss. Let $p_{\text{orig}}$, $p_1$ and $p_2$ be the predictions on the original picture and two AugMix versions, and $M$ their average:
+  \begin{equation}
+  L_{\text{JSD}} = \tfrac{1}{3}\big[\text{KL}(p_{\text{orig}}\|M) + \text{KL}(p_1\|M) + \text{KL}(p_2\|M)\big], \qquad L = L_{\text{CE}} + 12\cdot L_{\text{JSD}}.
+  \end{equation}
+  In simple words, the model get a penalty when it gives different answers for different versions of the same picture. This need three forward passes per picture, so it costs more.
+\end{enumerate}
+
+\paragraph{Keeping the test fair.} We copied the AugMix edits from the official code~\cite{augmixcode}. We use only 9 edits: autocontrast, equalize, posterize, rotate, solarize, shear x, shear y, translate x and translate y. We do \emph{not} use brightness, contrast, color or sharpness, because they are also CIFAR-10-C corruptions. A unit test in our code check this.
+
+\subsection{Stage 2: test-time adaptation}
+\begin{itemize}[itemsep=3pt]
+  \item \textbf{No adaptation.} The BN layers use the statistics stored during training.
+  \item \textbf{BN-adapt}~\cite{bnadapt}. Each BN layer uses the mean and variance of the current test batch instead of the stored ones. No weight change.
+  \item \textbf{Tent}~\cite{tent}. Tent also uses the test-batch statistics. It also takes one gradient step per batch on the BN scale and shift ($\gamma,\beta$) with Adam~\cite{adam}, to lower the mean prediction entropy:
+  \begin{equation}
+  L_{\text{Tent}} = -\frac{1}{B}\sum_{j=1}^{B}\sum_{k=1}^{10} p_{jk}\log p_{jk},
+  \end{equation}
+  where $p_{jk}$ is the predicted probability of class $k$ for test picture $j$. Low entropy means the model is confident. All other weights stay frozen. The model first predict on a batch, then update on that batch (Figure~\ref{fig:tent}). Our Tent code follows the official code~\cite{tentcode}.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=3pt, align=center, minimum height=1.05cm, text width=2.85cm, fill=teal!10, line width=0.6pt},
+  arr/.style={-{Stealth[length=2.4mm]}, line width=0.8pt},
+  node distance=0.7cm
+]
+\node[box, fill=blue!8] (b) {Test batch\\(200 pictures,\\no labels)};
+\node[box, right=of b] (bn) {BN layers use\\batch mean\\and variance};
+\node[box, right=of bn] (p) {Predict the batch\\(this is the\\answer we score)};
+\node[box, right=of p] (h) {Entropy of the\\predictions};
+\node[box, below=0.9cm of h, fill=orange!15] (u) {One Adam step on\\BN $\gamma$, $\beta$ only};
+\node[box, left=of u, fill=gray!15] (n) {Next batch uses\\the updated model};
+\draw[arr] (b) -- (bn);
+\draw[arr] (bn) -- (p);
+\draw[arr] (p) -- (h);
+\draw[arr] (h) -- (u);
+\draw[arr] (u) -- (n);
+\draw[arr] (n.west) -| (b.south);
+\end{tikzpicture}
+\caption{How Tent works on each test batch. BN-adapt is only the first two boxes, with no update. In the episodic test the model is reset before each condition; in the continual stream it is never reset (except in E6).}
+\label{fig:tent}
+\end{figure}
+
+\subsection{Test protocols}
+All three protocols use the same pictures. Only the order, the batch size and the resets change (Table~\ref{tab:protocols}).
+
+\begin{table}[H]
+\centering
+\caption{The three test protocols.}
+\label{tab:protocols}
+\begin{tabularx}{\textwidth}{l L c l}
+\toprule
+Protocol & Pictures & Batch & Reset to the trained model \\
+\midrule
+Episodic & Clean, then all 75 conditions, 10,000 pictures each & 200 & Before each condition \\
+Continual & The 15 corruptions at severity 5, one after another (Gaussian noise first, JPEG last), 150,000 pictures & 200 & Never \\
+Small batch & The 15 corruptions at severity 5 & 16 & Before each condition \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The episodic protocol is the official Tent test. The continual protocol follow CoTTA~\cite{cotta}, and the small-batch protocol follows~\cite{ttab,sar}. For batch 16 we scale Tent's learning rate by $16/200$.
+
+\subsection{What is new}
+The AugMix and Tent repositories are separate, and each one use its own models and evaluation. We made one code base where (a) each augmentation is an option of the same training script, (b) each trained model can go through each adaptation method and each stream, and (c) one evaluation script saves all predictions and one analysis script computes all metrics. Our scientific contribution is the test of RQ4.
+
+%=====================================================================
+\section{List of Experiments}
+%=====================================================================
+
+Table~\ref{tab:design} shows the design: every trained model goes through every adaptation method and protocol. Table~\ref{tab:experiments} lists the experiments.
+
+\begin{table}[H]
+\centering
+\caption{Experimental design. Each trained model (rows) goes through each method (columns). All hard-stream tests reuse the same models, so they need no extra training.}
+\label{tab:design}
+\begin{tabular}{lccccc}
+\toprule
+Trained model (seeds) & No adaptation & BN-adapt & Tent & Continual & Small batch \\
+\midrule
+Standard (2) & yes & yes & yes & yes & yes \\
+CutMix (1) & yes & yes & yes & yes & yes \\
+AugMix, no JSD (1) & yes & yes & yes & yes & yes \\
+AugMix + JSD (2) & yes & yes & yes & yes & yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{List of experiments. All six were done.}
+\label{tab:experiments}
+\begin{tabularx}{\textwidth}{l L l}
+\toprule
+ID & What we did & Answers \\
+\midrule
+E1 & Pipeline check: test two public RobustBench models (Standard WRN-28-10 and AugMix WRN-40-2) with our code, and match the published Tent numbers. Pick the Tent learning rate on the 4 extra corruptions. & Is the code right? \\
+E2 & Train Standard, CutMix, AugMix without JSD and AugMix with JSD with the same recipe; compare clean error, corruption error and cost. & RQ1, RQ2, H1, H2 \\
+E3 & BN-adapt and Tent on every model with the episodic protocol; gain of BN-adapt, and extra gain of Tent. & RQ3, H3 \\
+E4 & BN-adapt and Tent on every model in the continual and small-batch streams; error, harm rate, collapse. Continual Tent is run 3 times per model. & RQ4, H4 \\
+E5 & Help/harm maps of the 75 conditions, and calibration (ECE) before and after adaptation. & RQ5, H5 \\
+E6 & Extra: continual Tent with a periodic reset every 30, 100 or 320 batches (like RDumb~\cite{rdumb}) on the two models where it drifts; 3 runs each. & Can a reset fix drift? \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%=====================================================================
+\section{Experiment Setup and Data Set Details}
+%=====================================================================
+
+\subsection{Data sets (all open source)}
+All data sets is public and free to download (Table~\ref{tab:data}). We train on all 50,000 CIFAR-10 training pictures. We take the training settings from the AugMix recipe and do not tune them, so we do not need a validation split. We use CIFAR-10-C only for testing and never train on it. Its release also has 4 extra corruptions, which we use only to choose the Tent learning rate. For faster download we also put a copy of CIFAR-10-C on a public Hugging Face mirror, with the original Zenodo files as a fallback.
+
+\begin{table}[H]
+\centering
+\caption{Data sets. All are open source and free to use for research.}
+\label{tab:data}
+\begin{tabularx}{\textwidth}{l L L l}
+\toprule
+Data set & Size & Source and license & Use \\
+\midrule
+CIFAR-10~\cite{cifar10} & 60,000 pictures, $32\times32$, 10 classes; 50k train, 10k test & University of Toronto, free for research & Training; clean test \\
+CIFAR-10-C~\cite{cifar10c,zenodo} & 15 corruptions $\times$ 5 severities $\times$ 10k = 750,000 pictures & Zenodo record 2535967, CC BY 4.0 & Main test set \\
+CIFAR-10-C extra & 4 corruptions (speckle noise, Gaussian blur, spatter, saturate) $\times$ 5 severities & Same release and license & Tent learning rate only \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{The 15 CIFAR-10-C test corruptions, by family. Each one has 5 severity levels.}
+\label{tab:corruptions}
+\begin{tabular}{ll}
+\toprule
+Family & Corruptions \\
+\midrule
+Noise & Gaussian noise, shot noise, impulse noise \\
+Blur & Defocus blur, glass blur, motion blur, zoom blur \\
+Weather & Snow, frost, fog, brightness \\
+Digital & Contrast, elastic transform, pixelate, JPEG compression \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Training and adaptation settings}
+Table~\ref{tab:settings} gives the shared settings. All methods use the same settings, so a difference in the results come from the defense only.
+
+\begin{table}[H]
+\centering
+\caption{Shared settings. The training settings are the defaults of the official AugMix code~\cite{augmixcode}.}
+\label{tab:settings}
+\begin{tabularx}{\textwidth}{l L}
+\toprule
+Setting & Value \\
+\midrule
+Model & ResNet-18 (CIFAR version), about 11M parameters \\
+Optimizer & SGD, momentum 0.9, Nesterov \\
+Learning rate & 0.1 with cosine decay \\
+Weight decay & $5\times10^{-4}$ \\
+Batch size / epochs & 128 / 100 \\
+Precision & Mixed precision (FP16) \\
+Base augmentation & Random crop (pad 4) and horizontal flip \\
+CutMix & $\alpha=1.0$ \\
+AugMix & $k=3$ chains, depth 1--3, severity 3, JSD weight 12 (0 for ``no JSD'') \\
+Tent & Adam, learning rate $10^{-3}$, 1 step per batch; $8\times10^{-5}$ for batch 16 \\
+Test batch size & 200 (main); 16 (small batch) \\
+Seeds & 2 for Standard and AugMix + JSD; 1 for the others \\
+Repeats & Continual Tent 3 times per model; episodic Tent at severity 5 with 3 picture orders \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Choosing Tent's learning rate (E1).} We tried $10^{-4}$, $3\times10^{-4}$, $10^{-3}$ and $3\times10^{-3}$ on the 4 extra corruptions at severity 5, with the public Standard WideResNet-28-10~\cite{wrn} from RobustBench. The error was 15.80\%, 15.34\%, 14.59\% and 16.11\%, so we kept $10^{-3}$, which is also the official value.
+
+\subsection{Evaluation metrics}
+\begin{enumerate}[itemsep=3pt]
+  \item \textbf{Clean error} on the 10,000 clean test pictures.
+  \item \textbf{Corruption error} $E_{\text{corr}}$, the mean over all 75 conditions (Eq.~1). This is our main metric.
+  \item \textbf{Severity-5 error}, the mean over the 15 corruptions at severity 5. Tent papers report this one.
+  \item \textbf{Adaptation gain:} (no adaptation $-$ BN-adapt) and (BN-adapt $-$ Tent) error.
+  \item \textbf{Harm rate and help rate.} For each condition we compare the adapted model with no adaptation on the same 10,000 pictures, using a paired bootstrap~\cite{efron} with 1,000 resamples. A condition is \emph{harmed} if the whole 95\% interval of the error difference is above 0, and \emph{helped} if it is all below 0. The harm rate is the share of harmed conditions (out of 75 for episodic, out of 15 for the severity-5 streams).
+  \item \textbf{Collapse score.} The largest share of one predicted class in any window of 1,000 predictions in a row. It is about 0.1 when predictions are balanced and 1.0 when every prediction is the same class.
+  \item \textbf{Calibration (ECE)}~\cite{guo} with 15 bins. A model that say ``80\% sure'' should be right about 80\% of the time:
+  \begin{equation}
+  \text{ECE} = \sum_{m=1}^{15}\frac{|B_m|}{n}\,\big|\text{acc}(B_m) - \text{conf}(B_m)\big|.
+  \end{equation}
+  \item \textbf{Cost:} training time per epoch and GPU hours.
+\end{enumerate}
+
+\subsection{Hardware, software and compute}
+\textbf{Hardware.} We used free GPUs: Google Colab (NVIDIA T4) and Kaggle (T4). \textbf{Software.} Python 3, PyTorch 2, torchvision, NumPy and Matplotlib. Results are saved as CSV files. \textbf{Compute.} All 6 training runs took about 9.05 T4 GPU hours, inside the 6--11 hours we planned. Stage 2 takes about 40 minutes per model on a Kaggle T4 (22 runs per model). The training script saves a checkpoint every 5 epochs and continue by itself if a session stops.
+
+\subsection{Open-source code we reuse}
+\begin{table}[H]
+\centering
+\caption{Open-source code we build on.}
+\label{tab:code}
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+Repository & License & What we use \\
+\midrule
+google-research/augmix~\cite{augmixcode} & Apache-2.0 & AugMix edits, JSD loss, training defaults \\
+DequanWang/tent~\cite{tentcode} & MIT & Tent method (adapted into \texttt{tta/methods.py}) \\
+RobustBench/robustbench~\cite{robustbenchcode} & MIT & Two public models for the E1 check \\
+pytorch/vision~\cite{torchvision} & BSD-3 & \texttt{v2.CutMix} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Our code repository}
+All our code, results tables, figures and reports are public at \repo. The main files are:
+\begin{itemize}[itemsep=1pt]
+  \item \texttt{model.py}, \texttt{augmix.py}, \texttt{train.py}: Stage 1 model, AugMix and JSD, training.
+  \item \texttt{tta/} (\texttt{data.py}, \texttt{models.py}, \texttt{methods.py}, \texttt{streams.py}, \texttt{metrics.py}): Stage 2 data, methods, protocols and metrics.
+  \item \texttt{eval.py}, \texttt{analyze.py}: run one test and save predictions; compute all metrics and figures.
+  \item \texttt{scripts/}: run all Stage 2 and E6 runs, and make the tables and figures.
+  \item \texttt{test\_ops.py}, \texttt{tests/}: 19 unit tests, all passing.
+\end{itemize}
+
+%=====================================================================
+\section{Results}
+%=====================================================================
+
+\subsection{E1: pipeline check}
+At severity 5, our numbers match the published numbers within 0.05 points in all 6 cases (Table~\ref{tab:e1}). So the test code is correct before we test our own models.
+
+\begin{table}[H]
+\centering
+\caption{E1: severity-5 error (\%) of the public RobustBench models, ours vs. published~\cite{tentcode}.}
+\label{tab:e1}
+\begin{tabular}{lccc}
+\toprule
+Model & No adaptation & BN-adapt & Tent \\
+\midrule
+Standard WRN-28-10 (ours) & 43.51 & 20.44 & 18.58 \\
+Standard WRN-28-10 (published) & 43.5 & 20.4 & 18.6 \\
+AugMix WRN-40-2 (ours) & 18.27 & 14.49 & 12.08 \\
+AugMix WRN-40-2 (published) & 18.3 & 14.5 & 12.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{E2: clean results and training cost}
+
+\begin{table}[H]
+\centering
+\caption{Clean results and cost of the 6 trained models.}
+\label{tab:clean}
+\begin{tabular}{llccccl}
+\toprule
+Model & Seed & Clean acc. & Clean error & s/epoch & GPU hours & Where \\
+\midrule
+Standard & 1 & 95.08\% & 4.92\% & 23.37 & 0.649 & Colab T4 \\
+Standard & 2 & 94.97\% & 5.03\% & 20.84 & 0.579 & Colab T4 \\
+AugMix + JSD & 1 & 95.21\% & 4.79\% & 141.58 & 3.933 & Colab, then Kaggle \\
+AugMix + JSD & 2 & 95.29\% & 4.71\% & 80.65 & 2.240 & Kaggle T4 \\
+AugMix without JSD & 1 & 95.31\% & 4.69\% & 40.63 & 1.129 & Kaggle T4 \\
+CutMix & 1 & 96.18\% & 3.82\% & 18.66 & 0.518 & Kaggle T4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All models reach about 95--96\% clean accuracy. The two seeds is close: they differ by 0.11 points for Standard and 0.08 points for AugMix + JSD. CutMix is the best on clean pictures. Stage 2 got the same clean error for 5 of the 6 models, and the last one differ by only one picture, so the models were passed to Stage 2 correctly.
+
+\paragraph{Cost.} The two AugMix + JSD runs used 6.17 of the 9.05 GPU hours (68\%). On Colab, AugMix + JSD took about 8.6 times longer per epoch than Standard (180.6 vs 21.0 seconds), because AugMix edits the pictures on the CPU. Kaggle has 4 CPU workers instead of 2, so both AugMix versions ran about 2.2 times faster there.
+
+\subsection{E2: corruption results (RQ1, RQ2)}
+
+\begin{table}[H]
+\centering
+\caption{Mean error over the 75 CIFAR-10-C conditions (episodic, batch 200). Standard and AugMix + JSD are the mean of 2 seeds. Lower is better.}
+\label{tab:main}
+\begin{tabular}{lcccc}
+\toprule
+Model & Clean error & No adaptation & BN-adapt & Tent \\
+\midrule
+Standard & 4.98\% & 25.88\% & 15.85\% & 13.43\% \\
+CutMix & 3.82\% & 28.50\% & 15.33\% & 12.22\% \\
+AugMix without JSD & 4.69\% & 13.19\% & 11.95\% & 10.19\% \\
+\rowcolor{orange!12} AugMix + JSD (best) & 4.76\% & \textbf{11.01\%} & \textbf{10.45\%} & \textbf{9.01\%} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{RQ1 / H1.} AugMix + JSD have the lowest error, so H1 is supported. Both of its seeds (10.84\% and 11.17\%) beat every other model. CutMix is the best on clean pictures, but it is 2.61 points \emph{worse} than Standard on corruptions.
+
+\paragraph{RQ2 / H2.} Removing JSD adds 2.18 points of error, which is close to the 2 points we expected, so H2 is supported (but AugMix without JSD has only 1 seed). Compared with Standard, AugMix + JSD lowers the error by 14.88 points: about 12.70 points come from the augmentation and 2.18 points from the JSD loss.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{severity_curves.png}
+\caption{Mean error over the 15 corruptions at each severity, for no adaptation, BN-adapt and Tent.}
+\label{fig:severity}
+\end{figure}
+
+\paragraph{Severity curves (Figure~\ref{fig:severity}).} Without adaptation, the error of Standard and CutMix grow fast when severity goes up. At severity 5, Standard has 43.74\% error and AugMix + JSD has 17.64\%. Adaptation makes the curves much flatter. At severity 1, adaptation makes AugMix + JSD a little worse (6.78\% with no adaptation, 7.95\% with BN-adapt and 6.96\% with Tent). Tent helps it from severity 2, and BN-adapt from severity 4.
+
+\paragraph{H5: which corruptions stay hard?} H5 is partly supported. Glass blur and noise stay among the hardest, but JPEG compression also join the 5 hardest after adaptation. Contrast gets much easier for Standard (23.5\% to 9.9\% with BN-adapt). Fog improves less (11.4\% to 9.4\%), and BN-adapt makes fog a little worse for AugMix + JSD (8.4\% to 8.8\%).
+
+\subsection{E3: how much Tent adds after BN-adapt (RQ3)}
+
+\begin{table}[H]
+\centering
+\caption{Episodic test. ``BN gain'' = error(none) $-$ error(BN-adapt). ``Tent extra'' = error(BN-adapt) $-$ error(Tent). ``BN share'' = BN gain / total gain. Gains are in points.}
+\label{tab:rq3}
+\small
+\begin{tabular}{l cccc cccc}
+\toprule
+& \multicolumn{4}{c}{All 75 conditions} & \multicolumn{4}{c}{Severity 5} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+Model & None & BN gain & Tent extra & BN share & None & BN gain & Tent extra & BN share \\
+\midrule
+Standard s1 & 25.90 & 10.08 & 2.55 & 80\% & 43.64 & 21.63 & 3.62 & 86\% \\
+Standard s2 & 25.87 & 9.99 & 2.28 & 81\% & 43.84 & 21.70 & 3.31 & 87\% \\
+CutMix & 28.50 & 13.17 & 3.11 & 81\% & 46.07 & 23.86 & 4.73 & 83\% \\
+AugMix no JSD & 13.19 & 1.24 & 1.76 & 41\% & 21.89 & 5.62 & 2.62 & 68\% \\
+AugMix + JSD s1 & 10.84 & 0.32 & 1.47 & 18\% & 17.39 & 3.49 & 2.16 & 62\% \\
+AugMix + JSD s2 & 11.17 & 0.80 & 1.40 & 36\% & 17.89 & 4.29 & 1.98 & 68\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Tent always add something.} For every model, Tent is better than BN-adapt on 72--75 of the 75 conditions (95\% paired bootstrap) and never worse. It is also better than BN-adapt on clean pictures, but still worse than no adaptation there.
+
+\paragraph{H3.} The second half holds: Tent adds 1.4--3.1 points over all conditions and 2.0--4.7 points at severity 5 (about 2.4 for Standard, 3.1 for CutMix and 1.4--1.8 for AugMix). On the public WideResNets, Tent added 1.86 (Standard) and 2.41 (AugMix) points at severity 5. The first half (``most gain is from BN-adapt'') holds only for Standard and CutMix, where BN-adapt gives 80--87\% of the gain. For AugMix models, BN-adapt gives only 18--41\% over all severities, because it hurts them at low severity.
+
+\paragraph{Why AugMix is different.} At severity 1, BN-adapt makes every AugMix model worse than no adaptation, by 0.99 to 1.32 points. Tent wins back 0.98 to 1.23 points, but this fully make up the loss only for AugMix without JSD (net +0.25 points). Both AugMix + JSD models stay a little worse than no adaptation at severity 1 (net $-0.32$ and $-0.04$ points). For Standard and CutMix, BN-adapt already helps at severity 1, by 1.22 to 3.34 points. The total gain is much smaller for AugMix, as H3 expects: 1.8--3.0 points over all conditions, against 12.3--16.3 for Standard and CutMix. Tent adds the most on noise: 4.7--6.2 points for Standard and CutMix, but only 1.7--2.8 for AugMix.
+
+\subsection{E4: continual and small-batch streams (RQ4)}
+
+All numbers in this part are the mean error over the 15 corruptions at severity 5. Continual Tent is the mean of 3 runs, with the range in brackets.
+
+\begin{table}[H]
+\centering
+\caption{Severity-5 error (\%) in the hard streams. BN-adapt keeps no memory between batches, so its continual error is the same as its episodic error.}
+\label{tab:rq4err}
+\small
+\begin{tabular}{lcccccc}
+\toprule
+Model & None & BN-adapt & Tent, episodic & BN, batch 16 & Tent, batch 16 & Tent, continual (3 runs) \\
+\midrule
+Standard s1 & 43.64 & 22.01 & 18.39 & 24.80 & 23.06 & 19.33 (18.38--20.44) \\
+Standard s2 & 43.84 & 22.14 & 18.84 & 24.74 & 23.16 & \textbf{25.97 (23.38--28.74)} \\
+CutMix & 46.07 & 22.21 & 17.48 & 24.95 & 22.61 & \textbf{24.18 (21.30--25.68)} \\
+AugMix no JSD & 21.89 & 16.27 & 13.66 & 18.81 & 17.20 & 16.11 (15.15--18.01) \\
+AugMix + JSD s1 & 17.39 & 13.89 & 11.74 & 16.10 & 14.80 & 13.45 (13.04--14.14) \\
+AugMix + JSD s2 & 17.89 & 13.60 & 11.62 & 15.90 & 14.54 & 12.85 (12.52--13.37) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Harm and collapse in the hard streams. ``Largest harm'' is the largest error increase over no adaptation, in points, on one condition in any of the 3 continual runs. BN-adapt's collapse score is 0.14--0.15 for every model.}
+\label{tab:rq4harm}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Model & \multicolumn{2}{c}{Harm rate, batch 16} & Harm rate, Tent & Largest harm, & Collapse, Tent \\
+& BN-adapt & Tent & continual (mean of 3) & Tent continual & continual (max of 3) \\
+\midrule
+Standard s1 & 3/15 & 3/15 & 1.3/15 & +5.5 & 0.23 \\
+Standard s2 & 3/15 & 3/15 & 4/15 & \textbf{+16.2} & \textbf{0.40} \\
+CutMix & 1/15 & 1/15 & 3/15 & \textbf{+13.1} & \textbf{0.40} \\
+AugMix no JSD & 7/15 & 5/15 & 5.3/15 & +9.9 & 0.32 \\
+AugMix + JSD s1 & 7/15 & 6/15 & 5.3/15 & +3.8 & 0.23 \\
+AugMix + JSD s2 & 7/15 & 6/15 & 5/15 & +2.1 & 0.19 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Small batches hurt every model.} With batches of 16, BN-adapt lose 2.2--2.8 points and Tent loses 2.9--5.1 points compared with batch 200. Tent is still better than BN-adapt for every model, but its lead shrinks from 2.0--4.7 points to 1.3--2.3 points. BN-adapt with batch 16 harms 7 of 15 conditions for each AugMix model, against 1--3 for Standard and CutMix, mostly on JPEG, elastic and brightness. The largest is +5.6 points (JPEG, AugMix without JSD).
+
+\paragraph{Continual Tent is unstable on Standard and CutMix.} For Standard seed 1, continual Tent beat BN-adapt in all 3 runs. For Standard seed 2 it is worse than BN-adapt in all 3 runs (23.38--28.74\% against 22.14\%), and for CutMix in 2 of 3 runs. The 3 runs of one model differ by up to 5.4 points, and the collapse score reach 0.40. The two Standard seeds are trained the same way, so the training seed alone can decide if continual Tent works. The worst conditions are brightness for Standard seed 2 and CutMix, where continual Tent is 16.2 and 13.1 points worse than no adaptation.
+
+\paragraph{Continual Tent is stable on AugMix + JSD.} 5 of its 6 runs beat BN-adapt, the 3 runs of each seed differ by at most 1.1 points, and the collapse score stay at or below 0.23. Without JSD, one of the 3 runs drifts (18.01\% against 15.15\% and 15.18\%, collapse 0.32).
+
+\paragraph{H4.} For collapse and big failures, H4 is supported for AugMix + JSD. For how \emph{often} harm happens, it is not: AugMix models are harmed on about 5 of 15 conditions in the continual stream and 5--7 of 15 with small batches, more than Standard and CutMix (1--4 of 15). But those harms are small for AugMix + JSD (at most 3.8 points), while the harms for Standard seed 2 and CutMix reach 16.2 and 13.1 points.
+
+\subsection{E5: where adaptation helps or harms, and calibration (RQ5)}
+
+\begin{table}[H]
+\centering
+\caption{Harm and help rates in the episodic test (share of 75 conditions). On the clean test set, both methods make every model worse.}
+\label{tab:harmhelp}
+\begin{tabular}{lcc}
+\toprule
+Model & BN-adapt: harm / help & Tent: harm / help \\
+\midrule
+Standard s1 & 0.25 / 0.65 & 0.09 / 0.80 \\
+Standard s2 & 0.23 / 0.67 & 0.07 / 0.84 \\
+CutMix & 0.19 / 0.71 & 0.05 / 0.85 \\
+AugMix no JSD & 0.49 / 0.32 & 0.24 / 0.55 \\
+AugMix + JSD s1 & 0.63 / 0.27 & 0.27 / 0.45 \\
+AugMix + JSD s2 & 0.53 / 0.28 & 0.21 / 0.55 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{harm_maps.png}
+\caption{Help/harm maps of the episodic test. Each cell is one condition (corruption $\times$ severity). Blue: adaptation helps; red: it harms; gray: no significant change (95\% paired bootstrap). Top row: BN-adapt. Bottom row: Tent.}
+\label{fig:maps}
+\end{figure}
+
+\paragraph{Where the harm is (Figure~\ref{fig:maps}).} The maps show the same pattern for every model, but much bigger for AugMix:
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{Harm is at low severity.} For BN-adapt, 7--14 of the 15 conditions at severity 1 are harmed, but only 0--2 at severity 5. Tent harms nothing at severity 4 or 5 for any model.
+  \item \textbf{Harm is on damage the model already handle.} Brightness, fog, JPEG and defocus blur are harmed at low severity for every model. For AugMix, most blur and weather conditions up to severity 3--4 are harmed too.
+  \item \textbf{JPEG is the clearest case.} BN-adapt harms JPEG at every severity for all 3 AugMix models. Tent removes this harm at severities 2--5.
+  \item \textbf{Glass blur is the opposite.} It is the only corruption that BN-adapt helps at every severity for every model.
+  \item \textbf{Clean pictures are always harmed:} by 1.2--1.8 points for BN-adapt and 0.6--1.0 points for Tent.
+\end{itemize}
+The harm in the episodic test is small: the largest is +2.9 points for BN-adapt and +1.3 points for Tent.
+
+\begin{table}[H]
+\centering
+\caption{Calibration: ECE (\%) at severity 5. Lower is better.}
+\label{tab:ece}
+\begin{tabular}{lccccc}
+\toprule
+Model & None & BN-adapt & Tent, episodic & Tent, batch 16 & Tent, continual \\
+\midrule
+Standard s1 & 32.2 & 12.9 & 12.1 & 14.4 & 15.8 \\
+Standard s2 & 30.7 & 13.2 & 12.7 & 14.8 & 22.7 \\
+CutMix & 21.5 & 4.2 & 9.8 & 10.6 & 20.9 \\
+AugMix no JSD & 10.5 & 8.0 & 7.9 & 9.4 & 13.0 \\
+AugMix + JSD s1 & 9.1 & 5.1 & 6.0 & 6.9 & 10.5 \\
+AugMix + JSD s2 & 9.1 & 4.9 & 5.8 & 6.6 & 9.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Calibration (Table~\ref{tab:ece}).} BN-adapt always improve calibration, by 2.5--19 points. Tent is less calibrated than BN-adapt for CutMix and AugMix + JSD, even though its error is lower, because lowering entropy make the model more confident than it should be~\cite{guo}. Continual Tent has the worst calibration: for the AugMix models it is even worse than no adaptation.
+
+\paragraph{Collapse.} In the episodic test every adapted run has a collapse score of 0.18 or less. Without adaptation, Standard (0.85) and CutMix (0.98) have very high scores, but this is not from adaptation: on heavy noise the trained model puts almost every picture into one class. Collapse caused by adaptation only show up in the continual stream.
+
+\subsection{E6: Tent with a periodic reset}
+
+For the two models where continual Tent drifts (Standard seed 2 and CutMix), we reset Tent to the trained model every 30, 100 or 320 batches, like RDumb~\cite{rdumb}. 320 batches of 200 is the same as RDumb's 1,000 steps of 64 pictures. None of these numbers line up with the 50 batches of one condition, so the reset does not know when the damage changes. We picked the 3 values before seeing results, and ran each one 3 times.
+
+\begin{table}[H]
+\centering
+\caption{E6: continual Tent with a periodic reset (severity 5, mean of 3 runs, range in brackets).}
+\label{tab:e6}
+\begin{tabular}{llcccc}
+\toprule
+Model & Reset every & Error (\%) & ECE & Harm rate & Collapse \\
+\midrule
+\multirow{4}{*}{Standard s2} & Never & 25.97 (23.38--28.74) & 22.7 & 4/15 & 0.34 \\
+& 30 batches & 19.92 (19.92--19.92) & 13.0 & 0/15 & 0.16 \\
+& \textbf{100 batches} & \textbf{18.55 (18.53--18.55)} & 13.0 & 0/15 & 0.17 \\
+& 320 batches & 19.88 (19.60--20.33) & 15.6 & 0.7/15 & 0.27 \\
+\midrule
+\multirow{4}{*}{CutMix} & Never & 24.18 (21.30--25.68) & 20.9 & 3/15 & 0.34 \\
+& 30 batches & 18.48 (18.48--18.49) & 9.0 & 0/15 & 0.15 \\
+& \textbf{100 batches} & \textbf{17.53 (17.53--17.54)} & 11.1 & 0/15 & 0.17 \\
+& 320 batches & 19.32 (18.92--19.82) & 14.9 & 1/15 & 0.22 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{stream_noreset.png}\\[4pt]
+\includegraphics[width=\textwidth]{stream_reset100.png}
+\caption{Continual Tent on Standard seed 2. Blue: accuracy over a window of 1,000 pictures; orange: collapse score. Top: no reset (first of 3 runs) --- the collapse score keeps going up over the stream. Bottom: reset every 100 batches --- the model starts fresh again and again, so the drift does not build up.}
+\label{fig:stream}
+\end{figure}
+
+\begin{itemize}[itemsep=2pt]
+  \item \textbf{A reset every 100 batches fixes the drift.} It takes continual Tent from 25.97\% to 18.55\% for Standard seed 2, and from 24.18\% to 17.53\% for CutMix. This is better than BN-adapt (22.14\% and 22.21\%) and as good as episodic Tent (18.84\% and 17.48\%), which need to know where each condition starts.
+  \item \textbf{The runs agree.} With a reset every 30 or 100 batches, the 3 runs differ by at most 0.02 points, against 4--5 points with no reset. No condition is harmed, and the collapse score goes back to the BN-adapt level.
+  \item \textbf{The interval matters.} 320 batches is too long, and some drift come back. 30 batches is too short, because Tent has less time to adapt, so the error is 0.9--1.4 points higher than with 100. We tested only 3 values, so 100 is the best of 3, not a tuned value.
+\end{itemize}
+
+\subsection{What the results mean}
+
+\paragraph{Is adaptation safer after augmentation?} The answer depend on what ``safer'' means:
+\begin{enumerate}[itemsep=2pt]
+  \item \textbf{Lower error: yes.} AugMix + JSD has the lowest error in every protocol. With Tent its error is 9.01\%, against 13.43\% for Standard and 12.22\% for CutMix.
+  \item \textbf{Harmed less often: no.} BN-adapt harms 49--63\% of the conditions for AugMix models and 19--25\% for Standard and CutMix. For Tent it is 21--27\% against 5--9\%.
+  \item \textbf{Fewer big failures: yes, for AugMix + JSD.} In the continual stream its largest harm is 3.8 points, but 16.2 and 13.1 points for Standard seed 2 and CutMix.
+\end{enumerate}
+
+\paragraph{Why AugMix models are harmed more often.} The harm is at low severity and on damage the model already handle well. There, the BN statistics stored during training are already about right, and BN-adapt replace them with the noisy statistics of one test batch. This makes a good model a little worse. A Standard model is so bad on most damaged pictures that this small loss is hidden by a big gain. An AugMix model has less to gain, so the small loss show up as harm more often.
+
+\paragraph{Why continual Tent drifts.} Tent never resets in the continual stream, so its mistakes can build up over 150,000 pictures. On Standard seed 2 and CutMix, the model starts to put too many pictures into a few classes and the error grows (Figure~\ref{fig:stream}). One possible reason AugMix + JSD stays stable is that it make fewer mistakes at severity 5, so Tent learns from fewer wrong but confident predictions. We did not test this directly.
+
+%=====================================================================
+\section{Conclusions}
+%=====================================================================
+
+We trained a ResNet-18 on CIFAR-10 in four ways and tested each model with no adaptation, BN-adapt and Tent on CIFAR-10-C, in the episodic test, a continual stream and small batches. Our main conclusions are:
+
+\begin{itemize}[itemsep=3pt]
+  \item \textbf{AugMix with JSD is the best training method on damaged pictures} (RQ1, RQ2). It gives 11.01\% error with no adaptation and 9.01\% with Tent. The JSD loss alone adds about 2 points. CutMix is best on clean pictures but worse than Standard on damaged ones.
+  \item \textbf{Tent always adds about 1.4--3.1 points on top of BN-adapt} (RQ3), but the total gain from adaptation is much smaller for AugMix models.
+  \item \textbf{Augmentation stops the big failures of adaptation, but not the small ones} (RQ4, RQ5). AugMix + JSD keeps continual Tent stable, with no large failures. But adaptation harms AugMix models more often, by small amounts, on clean pictures and light damage.
+  \item \textbf{A periodic reset fixes continual Tent} (E6). Resetting every 100 batches takes the error from about 26\% to 18.5\% (Standard seed 2) and 24\% to 17.5\% (CutMix).
+\end{itemize}
+
+\paragraph{One-line answer.} Augmentation does not make test-time adaptation risk-free: it turns a few big failures into many small ones.
+
+\paragraph{Advice for practice.} Train with AugMix + JSD if you can. Use Tent with large batches, and reset it regularly in long streams. Be careful when the data is clean or only a little damaged, because adapting often hurts there. Do not fully trust Tent's confidence.
+
+%=====================================================================
+\section{Limitations}
+%=====================================================================
+
+\begin{itemize}[itemsep=3pt]
+  \item \textbf{One network and one data set.} All results are for ResNet-18 on CIFAR-10 and CIFAR-10-C. Bigger models or other data could behave different.
+  \item \textbf{Few seeds.} CutMix and AugMix without JSD have only 1 training seed, so those results are less certain.
+  \item \textbf{No tuning per method.} We used one set of training settings (the AugMix defaults) for all methods. CutMix can need more epochs, so its result at 100 epochs may be a little low.
+  \item \textbf{Only BN-based adaptation.} We test BN-adapt and Tent with one setting (learning rate $10^{-3}$, one step per batch), chosen on a public model. Methods like CoTTA~\cite{cotta}, SAR~\cite{sar} and EATA may behave different.
+  \item \textbf{One continual stream.} We use one order of corruptions, only severity 5 and one stream length. The best reset interval may change with a longer or mixed stream, and we tested only 3 intervals on 2 models.
+  \item \textbf{Run-to-run changes.} Continual Tent gives different numbers on each GPU run. We ran it 3 times per model, which shows the spread but is still a small sample.
+  \item \textbf{Small harms and many tests.} With 10,000 pictures per condition, the bootstrap finds even small differences, so a ``harmed'' condition can be worse by only a few tenths of a point. We also do not correct for testing 75 conditions at once: with no real effect, about 2 of 75 conditions could be called harmed by chance.
+  \item \textbf{Exact repeat.} The training runs can not be repeated exactly, because checkpoints do not save the random state and we used two platforms.
+\end{itemize}
+
+%=====================================================================
+\section{Future Work}
+%=====================================================================
+
+\begin{itemize}[itemsep=3pt]
+  \item Test more adaptation methods, like EATA, SAR~\cite{sar} and CoTTA~\cite{cotta}, to see if the same pattern hold.
+  \item Train more seeds for CutMix and AugMix without JSD, and train CutMix longer.
+  \item Try other networks (like WideResNet~\cite{wrn}) and bigger data sets (like ImageNet-C~\cite{cifar10c}).
+  \item Test a mixed stream, where each batch has different corruptions, and different stream orders and lengths.
+  \item Build a simple check that turns adaptation \emph{off} when the test data does not need it, for example when the pictures look clean. This could remove most of the small harms we found.
+  \item Find a way to pick the reset interval automatically, instead of trying a few fixed values.
+\end{itemize}
+
+%=====================================================================
+\section{Contributions of Each Member}
+%=====================================================================
+
+We split the project into two stages, and did the analysis and report together. Table~\ref{tab:contrib} gives the details.
+
+\begin{table}[H]
+\centering
+\caption{Contributions of each group member.}
+\label{tab:contrib}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.3cm} L}
+\toprule
+Member & Contributions \\
+\midrule
+\textbf{Kirtan Patel} (Member 1, Stage 1: training) &
+Made the repository. Wrote the ResNet-18 model (\texttt{model.py}), the AugMix edits and JSD loss (\texttt{augmix.py}), and the training script with mixed precision and auto-resume (\texttt{train.py}). Added CutMix and the unit test that checks AugMix never uses forbidden edits. Fixed the \texttt{nan} problem in the JSD loss. Timed every method and trained all 6 models on Colab and Kaggle, and recorded the cost. Made the Colab and Kaggle training notebooks, the seed means and the severity curves (\texttt{scripts/seed\_summary.py}). Report: Introduction, Problem Statement, Related Work, Stage 1 method, Stage 1 results (RQ1, RQ2, H5) and training cost. \\
+\addlinespace
+\textbf{Yash Patel} (Member 2, Stage 2: adaptation and testing) &
+Wrote the Stage 2 code: data loading, BN-adapt and Tent (\texttt{tta/methods.py}), the three test protocols (\texttt{tta/streams.py}), and all metrics: error, ECE, paired bootstrap and collapse score (\texttt{tta/metrics.py}). Wrote \texttt{eval.py} and \texttt{analyze.py}, and the Stage 2 unit tests. Ran the E1 pipeline check and chose the Tent learning rate. Ran all Stage 2 tests on Kaggle (E3, E4, E5) and the reset experiment (E6). Made the RQ3 table, the help/harm maps and the stream plots. Report: Stage 2 method and results (RQ3, RQ4, RQ5, E6) and Stage 2 limitations. \\
+\addlinespace
+\textbf{Together} &
+Project plan and proposal, review of each other's code and results through pull requests, Discussion and Conclusions, figures, the final report and the presentation slides. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Code.} All code is public at \repo~\cite{ourcode}.
+
+%=====================================================================
+\begin{thebibliography}{99}
+%=====================================================================
+
+\bibitem{resnet} K. He, X. Zhang, S. Ren, and J. Sun. Deep residual learning for image recognition. In \emph{CVPR}, 2016. \url{https://arxiv.org/abs/1512.03385}
+
+\bibitem{cifar10c} D. Hendrycks and T. Dietterich. Benchmarking neural network robustness to common corruptions and perturbations. In \emph{ICLR}, 2019. \url{https://arxiv.org/abs/1903.12261}
+
+\bibitem{robustbench} F. Croce, M. Andriushchenko, V. Sehwag, E. Debenedetti, N. Flammarion, M. Chiang, P. Mittal, and M. Hein. RobustBench: a standardized adversarial robustness benchmark. In \emph{NeurIPS Datasets and Benchmarks Track}, 2021. \url{https://arxiv.org/abs/2010.09670}
+
+\bibitem{cutmix} S. Yun, D. Han, S. J. Oh, S. Chun, J. Choe, and Y. Yoo. CutMix: regularization strategy to train strong classifiers with localizable features. In \emph{ICCV}, 2019. \url{https://arxiv.org/abs/1905.04899}
+
+\bibitem{augmix} D. Hendrycks, N. Mu, E. D. Cubuk, B. Zoph, J. Gilmer, and B. Lakshminarayanan. AugMix: a simple data processing method to improve robustness and uncertainty. In \emph{ICLR}, 2020. \url{https://arxiv.org/abs/1912.02781}
+
+\bibitem{bnadapt} S. Schneider, E. Rusak, L. Eck, O. Bringmann, W. Brendel, and M. Bethge. Improving robustness against common corruptions by covariate shift adaptation. In \emph{NeurIPS}, 2020. \url{https://arxiv.org/abs/2006.16971}
+
+\bibitem{tent} D. Wang, E. Shelhamer, S. Liu, B. Olshausen, and T. Darrell. Tent: fully test-time adaptation by entropy minimization. In \emph{ICLR}, 2021. \url{https://arxiv.org/abs/2006.10726}
+
+\bibitem{ttab} H. Zhao, Y. Liu, A. Alahi, and T. Lin. On pitfalls of test-time adaptation. In \emph{ICML}, 2023. \url{https://arxiv.org/abs/2306.03536}
+
+\bibitem{cotta} Q. Wang, O. Fink, L. Van Gool, and D. Dai. Continual test-time domain adaptation. In \emph{CVPR}, 2022. \url{https://arxiv.org/abs/2203.13591}
+
+\bibitem{rdumb} O. Press, S. Schneider, M. K\"ummerer, and M. Bethge. RDumb: a simple approach that questions our progress in continual test-time adaptation. In \emph{NeurIPS}, 2023. \url{https://arxiv.org/abs/2306.05401}
+
+\bibitem{sar} S. Niu, J. Wu, Y. Zhang, Z. Wen, Y. Chen, P. Zhao, and M. Tan. Towards stable test-time adaptation in dynamic wild world. In \emph{ICLR}, 2023. \url{https://arxiv.org/abs/2302.12400}
+
+\bibitem{guha} S. Guha Majumdar and A. Saha. When test-time adaptation helps, harms, or becomes inactive: a condition-level study on CIFAR-10-C. arXiv:2608.22233, 2026. \url{https://arxiv.org/abs/2608.22233}
+
+\bibitem{yin} D. Yin, R. Gontijo Lopes, J. Shlens, E. D. Cubuk, and J. Gilmer. A Fourier perspective on model robustness in computer vision. In \emph{NeurIPS}, 2019. \url{https://arxiv.org/abs/1906.08988}
+
+\bibitem{mintun} E. Mintun, A. Kirillov, and S. Xie. On interaction between augmentations and corruptions in natural corruption robustness. In \emph{NeurIPS}, 2021. \url{https://arxiv.org/abs/2102.11273}
+
+\bibitem{mixup} H. Zhang, M. Cisse, Y. N. Dauphin, and D. Lopez-Paz. mixup: beyond empirical risk minimization. In \emph{ICLR}, 2018. \url{https://arxiv.org/abs/1710.09412}
+
+\bibitem{autoaugment} E. D. Cubuk, B. Zoph, D. Mane, V. Vasudevan, and Q. V. Le. AutoAugment: learning augmentation strategies from data. In \emph{CVPR}, 2019. \url{https://arxiv.org/abs/1805.09501}
+
+\bibitem{guo} C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger. On calibration of modern neural networks. In \emph{ICML}, 2017. \url{https://arxiv.org/abs/1706.04599}
+
+\bibitem{cifar10} A. Krizhevsky. Learning multiple layers of features from tiny images. Technical report, University of Toronto, 2009. Data: \url{https://www.cs.toronto.edu/~kriz/cifar.html}
+
+\bibitem{zenodo} D. Hendrycks. CIFAR-10-C and CIFAR-10-P. Zenodo, record 2535967, 2019. CC BY 4.0. \url{https://zenodo.org/records/2535967}
+
+\bibitem{efron} B. Efron and R. J. Tibshirani. \emph{An Introduction to the Bootstrap}. Chapman \& Hall, 1993.
+
+\bibitem{adam} D. P. Kingma and J. Ba. Adam: a method for stochastic optimization. In \emph{ICLR}, 2015. \url{https://arxiv.org/abs/1412.6980}
+
+\bibitem{batchnorm} S. Ioffe and C. Szegedy. Batch normalization: accelerating deep network training by reducing internal covariate shift. In \emph{ICML}, 2015. \url{https://arxiv.org/abs/1502.03167}
+
+\bibitem{wrn} S. Zagoruyko and N. Komodakis. Wide residual networks. In \emph{BMVC}, 2016. \url{https://arxiv.org/abs/1605.07146}
+
+\bibitem{augmixcode} Google Research. AugMix: official implementation. GitHub repository (Apache-2.0). \url{https://github.com/google-research/augmix}
+
+\bibitem{tentcode} D. Wang. Tent: official code. GitHub repository (MIT). \url{https://github.com/DequanWang/tent}
+
+\bibitem{robustbenchcode} RobustBench Team. RobustBench: model zoo and benchmark library. GitHub repository (MIT). \url{https://github.com/RobustBench/robustbench}
+
+\bibitem{torchvision} TorchVision maintainers. torchvision transforms (CutMix). GitHub repository (BSD-3-Clause). \url{https://github.com/pytorch/vision}
+
+\bibitem{ourcode} K. Patel and Y. Patel. Does augmentation make test-time adaptation safer? Project code. GitHub repository. \url{https://github.com/KirtanPatel30/Augmentation-Test-time-Adaptation}
+
+\end{thebibliography}
+
+\end{document}

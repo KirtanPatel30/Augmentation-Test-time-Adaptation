@@ -4,7 +4,7 @@ CMPE 252: Artificial Intelligence, San José State University, Fall 2026
 
 **Team:** Kirtan Patel and Yash Patel
 
-> Status: project is done. All 6 models are trained and tested, all experiments (E1 to E6) are finished, and the final report is in [docs/final_report.md](docs/final_report.md).
+> Status: project is done. All 6 models are trained and tested, all experiments (E1 to E6) are finished, and the final report is in [report/final_report.pdf](report/final_report.pdf) (LaTeX source in [report/main.tex](report/main.tex)).
 
 ## What is this project?
 
@@ -132,7 +132,8 @@ The Stage 1 models (`runs/<method>_seed<N>/final.pt`) load right away in Stage 2
 
 ## Reports
 
-- [docs/final_report.md](docs/final_report.md): the final report
+- [report/final_report.pdf](report/final_report.pdf): the final report (PDF), made from [report/main.tex](report/main.tex) on Overleaf
+- [docs/final_report.md](docs/final_report.md): the same report in Markdown
 - [docs/progress_report.md](docs/progress_report.md): Stage 1 report (Kirtan)
 - [docs/stage2_report.md](docs/stage2_report.md): Stage 2 report with all the details (Yash)
 
